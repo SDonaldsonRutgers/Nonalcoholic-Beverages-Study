@@ -1,0 +1,601 @@
+---
+title: "NOLO Addiction Major Revision"
+output: html_document
+date: "2026-09-04"
+editor_options:
+  chunk_output_type: console
+---
+
+```{r Packages}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE
+)
+
+library(haven)
+library(dplyr)
+library(survey)
+```
+
+#Import Data
+```{r Import data}
+NOLO_DATA <- read_sav("NOLO_DATA.sav")
+
+output_dir <- "revision_outputs"
+dir.create(output_dir, showWarnings = FALSE)
+```
+
+#Score Variables
+```{r Score outcomes}
+#Experimental Group
+NOLO_DATA$experimental_group <- factor(
+  NOLO_DATA$video_treat_group,
+  levels = c(1, 2),
+  labels = c("Control", "Experimental")
+)
+
+#Ordinal Outcomes
+NOLO_DATA$desire_alcohol <- ordered(
+  NOLO_DATA$desire_drink_alc,
+  levels = 1:5
+)
+
+NOLO_DATA$desire_NAB <- ordered(
+  NOLO_DATA$desire_drink_NABs,
+  levels = 1:5
+)
+```
+```{r Score covariates}
+#Gender
+NOLO_DATA$gender_model <- factor(
+  dplyr::case_when(
+    NOLO_DATA$gender4 == 2 ~ "Woman",
+    NOLO_DATA$gender4 == 1 ~ "Man",
+    NOLO_DATA$gender4 %in% c(3, 4) ~ "Nonbinary or other",
+    TRUE ~ NA_character_
+  ),
+  levels = c("Woman", "Man", "Nonbinary or other")
+)
+
+#Age
+NOLO_DATA$age_group <- factor(
+  ifelse(NOLO_DATA$age <= 20, "Ages 18-20", "Ages 21-24"),
+  levels = c("Ages 21-24", "Ages 18-20")
+)
+
+#Race and Ethnicity
+NOLO_DATA$race_model <- factor(
+  dplyr::case_when(
+    NOLO_DATA$race == 1 ~ "White",
+    NOLO_DATA$race == 2 ~ "Black",
+    NOLO_DATA$race == 3 ~ "Hispanic",
+    NOLO_DATA$race %in% c(4, 5, 6, 7, 8) ~ "Other or multiracial",
+    TRUE ~ NA_character_
+  ),
+  levels = c("White", "Black", "Hispanic", "Other or multiracial")
+)
+
+#Education and Family Income
+NOLO_DATA$education_group <- factor(
+  NOLO_DATA$educ,
+  levels = 1:6,
+  labels = c(
+    "No high school diploma",
+    "High school graduate",
+    "Some college",
+    "Two-year degree",
+    "Four-year degree",
+    "Postgraduate degree"
+  )
+)
+
+NOLO_DATA$family_income <- as_factor(NOLO_DATA$faminc_new)
+
+#Advertising and Social Media Exposure
+NOLO_DATA$offline_alcohol_ads <- ifelse(
+  NOLO_DATA$past_30_day_alc_ad_exposure_1 == 1,
+  0,
+  1
+)
+
+NOLO_DATA$offline_NAB_ads <- dplyr::case_when(
+  NOLO_DATA$lifetime_NAB_exposure == 2 ~ 0,
+  NOLO_DATA$past_30_day_NAB_ad_exposure_1 == 1 ~ 0,
+  NOLO_DATA$past_30_day_NAB_ad_exposure_1 %in% 2:7 ~ 1,
+  TRUE ~ NA_real_
+)
+
+alcohol_social_items <- paste0("past_30_day_alc_exposure_", 1:10)
+
+NOLO_DATA$social_alcohol_exposure <- ifelse(
+  rowSums(NOLO_DATA[, alcohol_social_items] == 1, na.rm = TRUE) > 0,
+  1,
+  0
+)
+
+NOLO_DATA$social_NAB_exposure <- dplyr::case_when(
+  NOLO_DATA$lifetime_NAB_exposure == 2 ~ 0,
+  NOLO_DATA$past_30_day_NAB_exposure_8 == 1 ~ 0,
+  NOLO_DATA$past_30_day_NAB_exposure_8 == 2 ~ 1,
+  TRUE ~ NA_real_
+)
+
+NOLO_DATA$daily_social_media <- ifelse(
+  apply(
+    NOLO_DATA[, paste0("social_media_use_freq_", letters[1:11])],
+    1,
+    function(x) any(x %in% c(4, 5), na.rm = TRUE)
+  ),
+  1,
+  0
+)
+
+#Past 30-Day Alcohol Use
+#Code lifetime abstainers as 0 days
+NOLO_DATA$past30_alcohol_score <- dplyr::case_when(
+  NOLO_DATA$lifetime_alc == 2 ~ 0,
+  NOLO_DATA$past_30_days %in% 1:5 ~ as.numeric(NOLO_DATA$past_30_days) - 1,
+  TRUE ~ NA_real_
+)
+
+NOLO_DATA$past30_alcohol_factor <- factor(
+  NOLO_DATA$past30_alcohol_score,
+  levels = 0:4,
+  labels = c("0 days", "1-2 days", "3-5 days", "6-9 days", "10 or more days")
+)
+
+#Past 30-Day Binge Drinking
+NOLO_DATA$past30_binge_score <- dplyr::case_when(
+  NOLO_DATA$lifetime_alc == 2 ~ 0,
+  NOLO_DATA$past_30_days_binge %in% 1:5 ~ as.numeric(NOLO_DATA$past_30_days_binge) - 1,
+  TRUE ~ NA_real_
+)
+
+NOLO_DATA$past30_binge_factor <- factor(
+  NOLO_DATA$past30_binge_score,
+  levels = 0:4,
+  labels = c("0 days", "1-2 days", "3-5 days", "6-9 days", "10 or more days")
+)
+
+#Lifetime NAB Use
+#Code participants unfamiliar with NABs as non-users
+NOLO_DATA$lifetime_NAB_use_model <- dplyr::case_when(
+  NOLO_DATA$lifetime_NAB_use == 1 ~ 1,
+  NOLO_DATA$lifetime_NAB_use == 2 ~ 0,
+  NOLO_DATA$lifetime_NAB_exposure == 2 ~ 0,
+  TRUE ~ NA_real_
+)
+```
+```{r Score influencer credibility}
+credibility_traits <- c(
+  "honesty",
+  "trust",
+  "informed",
+  "intelligence",
+  "attractiveness",
+  "popularity"
+)
+
+experimental_credibility_items <- as.vector(
+  sapply(
+    1:14,
+    function(i) paste0(
+      "treatment_video_",
+      i,
+      "_perception_",
+      credibility_traits
+    )
+  )
+)
+
+control_credibility_items <- as.vector(
+  sapply(
+    1:14,
+    function(i) paste0(
+      "control_video_",
+      i,
+      "_perception_",
+      credibility_traits
+    )
+  )
+)
+
+valid_credibility <- function(x) {
+  ifelse(x %in% 1:5, as.numeric(x), NA_real_)
+}
+
+NOLO_DATA[experimental_credibility_items] <- lapply(
+  NOLO_DATA[experimental_credibility_items],
+  valid_credibility
+)
+
+NOLO_DATA[control_credibility_items] <- lapply(
+  NOLO_DATA[control_credibility_items],
+  valid_credibility
+)
+
+NOLO_DATA$credibility_score <- NA_real_
+
+experimental_rows <- NOLO_DATA$experimental_group == "Experimental"
+control_rows <- NOLO_DATA$experimental_group == "Control"
+
+NOLO_DATA$credibility_score[experimental_rows] <- rowMeans(
+  NOLO_DATA[experimental_rows, experimental_credibility_items],
+  na.rm = TRUE
+)
+
+NOLO_DATA$credibility_score[control_rows] <- rowMeans(
+  NOLO_DATA[control_rows, control_credibility_items],
+  na.rm = TRUE
+)
+
+NOLO_DATA$credibility_centered <-
+  NOLO_DATA$credibility_score - mean(NOLO_DATA$credibility_score, na.rm = TRUE)
+
+NOLO_DATA$credibility_high <- factor(
+  ifelse(NOLO_DATA$credibility_score >= 4, 1, 0),
+  levels = c(0, 1),
+  labels = c("Below 4", "4 or higher")
+)
+```
+
+#Check Variables
+```{r Audit scoring and missingness}
+audit_variables <- c(
+  "experimental_group",
+  "desire_alcohol",
+  "desire_NAB",
+  "gender_model",
+  "age_group",
+  "race_model",
+  "offline_alcohol_ads",
+  "offline_NAB_ads",
+  "social_alcohol_exposure",
+  "social_NAB_exposure",
+  "daily_social_media",
+  "past30_alcohol_factor",
+  "past30_binge_factor",
+  "lifetime_NAB_use_model",
+  "credibility_score",
+  "weight"
+)
+
+missingness <- data.frame(
+  Variable = audit_variables,
+  Missing = sapply(NOLO_DATA[audit_variables], function(x) sum(is.na(x))),
+  Available = sapply(NOLO_DATA[audit_variables], function(x) sum(!is.na(x)))
+)
+
+print(missingness, row.names = FALSE)
+
+stopifnot(
+  nrow(NOLO_DATA) == 2000,
+  all(!is.na(NOLO_DATA$weight)),
+  all(NOLO_DATA$weight > 0),
+  all(table(NOLO_DATA$experimental_group) == c(1000, 1000)),
+  sum(is.na(NOLO_DATA$past30_alcohol_factor)) == 0,
+  sum(is.na(NOLO_DATA$past30_binge_factor)) == 0,
+  sum(is.na(NOLO_DATA$lifetime_NAB_use_model)) == 0
+)
+
+write.csv(
+  missingness,
+  file.path(output_dir, "variable_missingness.csv"),
+  row.names = FALSE
+)
+```
+
+#Create Survey Object
+```{r Survey design}
+nolo_design <- svydesign(
+  ids = ~1,
+  weights = ~weight,
+  data = NOLO_DATA
+)
+```
+
+#Regression Models
+```{r Model formulas}
+primary_covariates <- c(
+  "gender_model",
+  "age_group",
+  "race_model",
+  "offline_alcohol_ads",
+  "offline_NAB_ads",
+  "social_alcohol_exposure",
+  "social_NAB_exposure",
+  "daily_social_media",
+  "past30_alcohol_factor",
+  "lifetime_NAB_use_model"
+)
+
+sensitivity_covariates <- c(
+  "gender_model",
+  "age_group",
+  "race_model",
+  "offline_alcohol_ads",
+  "offline_NAB_ads",
+  "social_alcohol_exposure",
+  "social_NAB_exposure",
+  "daily_social_media",
+  "past30_binge_factor",
+  "lifetime_NAB_use_model"
+)
+
+make_formula <- function(outcome, focal_terms, covariates) {
+  as.formula(
+    paste(
+      outcome,
+      "~",
+      paste(c(focal_terms, covariates), collapse = " + ")
+    )
+  )
+}
+```
+```{r Fit primary models}
+primary_models <- list(
+  Alcohol_main = svyolr(
+    make_formula("desire_alcohol", "experimental_group", primary_covariates),
+    design = nolo_design
+  ),
+  NAB_main = svyolr(
+    make_formula("desire_NAB", "experimental_group", primary_covariates),
+    design = nolo_design
+  ),
+  Alcohol_credibility = svyolr(
+    make_formula(
+      "desire_alcohol",
+      "experimental_group * credibility_centered",
+      primary_covariates
+    ),
+    design = nolo_design
+  ),
+  NAB_credibility = svyolr(
+    make_formula(
+      "desire_NAB",
+      "experimental_group * credibility_centered",
+      primary_covariates
+    ),
+    design = nolo_design
+  )
+)
+```
+```{r Fit sensitivity models}
+sensitivity_models <- list(
+  Alcohol_binge = svyolr(
+    make_formula("desire_alcohol", "experimental_group", sensitivity_covariates),
+    design = nolo_design
+  ),
+  NAB_binge = svyolr(
+    make_formula("desire_NAB", "experimental_group", sensitivity_covariates),
+    design = nolo_design
+  ),
+  Alcohol_credibility_binary = svyolr(
+    make_formula(
+      "desire_alcohol",
+      "experimental_group * credibility_high",
+      primary_covariates
+    ),
+    design = nolo_design
+  ),
+  NAB_credibility_binary = svyolr(
+    make_formula(
+      "desire_NAB",
+      "experimental_group * credibility_high",
+      primary_covariates
+    ),
+    design = nolo_design
+  )
+)
+```
+
+#Model Results
+```{r Extract model results}
+tidy_svyolr <- function(model, model_name) {
+  coefficient_table <- coef(summary(model))
+  terms <- rownames(coefficient_table)
+  keep <- !grepl("\\|", terms)
+  coefficient_table <- coefficient_table[keep, , drop = FALSE]
+  terms <- terms[keep]
+
+  estimate <- coefficient_table[, 1]
+  standard_error <- coefficient_table[, 2]
+  statistic <- estimate / standard_error
+
+  data.frame(
+    Model = model_name,
+    Term = terms,
+    OR = exp(estimate),
+    Lower95 = exp(estimate - qnorm(.975) * standard_error),
+    Upper95 = exp(estimate + qnorm(.975) * standard_error),
+    p = 2 * pnorm(abs(statistic), lower.tail = FALSE),
+    N = stats::nobs(model),
+    row.names = NULL
+  )
+}
+
+primary_results <- bind_rows(
+  lapply(
+    names(primary_models),
+    function(x) tidy_svyolr(primary_models[[x]], x)
+  )
+)
+
+sensitivity_results <- bind_rows(
+  lapply(
+    names(sensitivity_models),
+    function(x) tidy_svyolr(sensitivity_models[[x]], x)
+  )
+)
+
+write.csv(
+  primary_results,
+  file.path(output_dir, "primary_model_results.csv"),
+  row.names = FALSE
+)
+
+write.csv(
+  sensitivity_results,
+  file.path(output_dir, "sensitivity_model_results.csv"),
+  row.names = FALSE
+)
+
+primary_results %>%
+  filter(grepl("experimental_group", Term)) %>%
+  mutate(
+    across(c(OR, Lower95, Upper95), ~round(.x, 2)),
+    p = ifelse(p < .001, "<.001", sprintf("%.3f", p))
+  ) %>%
+  print(row.names = FALSE)
+
+sensitivity_results %>%
+  filter(grepl("experimental_group", Term)) %>%
+  mutate(
+    across(c(OR, Lower95, Upper95), ~round(.x, 2)),
+    p = ifelse(p < .001, "<.001", sprintf("%.3f", p))
+  ) %>%
+  print(row.names = FALSE)
+```
+
+#Supplemental Tables
+```{r Baseline characteristics by group}
+baseline_variables <- c(
+  "gender_model",
+  "age_group",
+  "race_model",
+  "education_group",
+  "family_income",
+  "offline_alcohol_ads",
+  "offline_NAB_ads",
+  "social_alcohol_exposure",
+  "social_NAB_exposure",
+  "daily_social_media",
+  "past30_alcohol_factor",
+  "past30_binge_factor",
+  "lifetime_NAB_use_model"
+)
+
+categorical_by_group <- function(data, variable) {
+  data %>%
+    filter(!is.na(.data[[variable]])) %>%
+    mutate(Category = as.character(.data[[variable]])) %>%
+    group_by(experimental_group, Category) %>%
+    summarise(
+      Unweighted_n = n(),
+      Weighted_n = sum(weight),
+      .groups = "drop"
+    ) %>%
+    group_by(experimental_group) %>%
+    mutate(
+      Unweighted_pct = 100 * Unweighted_n / sum(Unweighted_n),
+      Weighted_pct = 100 * Weighted_n / sum(Weighted_n),
+      Variable = variable
+    ) %>%
+    ungroup() %>%
+    select(
+      Variable,
+      experimental_group,
+      Category,
+      Unweighted_n,
+      Unweighted_pct,
+      Weighted_n,
+      Weighted_pct
+    )
+}
+
+baseline_by_group <- bind_rows(
+  lapply(
+    baseline_variables,
+    function(x) categorical_by_group(NOLO_DATA, x)
+  )
+)
+
+write.csv(
+  baseline_by_group,
+  file.path(output_dir, "baseline_characteristics_by_group.csv"),
+  row.names = FALSE
+)
+```
+```{r Outcomes by group}
+outcome_labels <- c(
+  "Definitely decrease",
+  "Somewhat decrease",
+  "No change",
+  "Somewhat increase",
+  "Definitely increase"
+)
+
+outcome_by_group <- function(data, outcome, outcome_name) {
+  data %>%
+    transmute(
+      experimental_group,
+      weight,
+      Response = factor(
+        as.numeric(.data[[outcome]]),
+        levels = 1:5,
+        labels = outcome_labels
+      )
+    ) %>%
+    filter(!is.na(Response)) %>%
+    group_by(experimental_group, Response) %>%
+    summarise(
+      Unweighted_n = n(),
+      Weighted_n = sum(weight),
+      .groups = "drop"
+    ) %>%
+    group_by(experimental_group) %>%
+    mutate(
+      Unweighted_pct = 100 * Unweighted_n / sum(Unweighted_n),
+      Weighted_pct = 100 * Weighted_n / sum(Weighted_n),
+      Outcome = outcome_name
+    ) %>%
+    ungroup() %>%
+    select(
+      Outcome,
+      experimental_group,
+      Response,
+      Unweighted_n,
+      Unweighted_pct,
+      Weighted_n,
+      Weighted_pct
+    )
+}
+
+outcomes_by_group <- bind_rows(
+  outcome_by_group(NOLO_DATA, "desire_alcohol", "Desire to drink alcohol"),
+  outcome_by_group(NOLO_DATA, "desire_NAB", "Desire to drink NABs")
+)
+
+write.csv(
+  outcomes_by_group,
+  file.path(output_dir, "outcomes_by_group.csv"),
+  row.names = FALSE
+)
+```
+```{r Analytic sample summary}
+analytic_samples <- bind_rows(
+  lapply(
+    names(primary_models),
+    function(x) data.frame(
+      Model = x,
+      N = stats::nobs(primary_models[[x]])
+    )
+  ),
+  lapply(
+    names(sensitivity_models),
+    function(x) data.frame(
+      Model = x,
+      N = stats::nobs(sensitivity_models[[x]])
+    )
+  )
+)
+
+write.csv(
+  analytic_samples,
+  file.path(output_dir, "analytic_sample_sizes.csv"),
+  row.names = FALSE
+)
+
+print(analytic_samples, row.names = FALSE)
+```
